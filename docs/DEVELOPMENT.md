@@ -55,7 +55,7 @@ AstrBot 的 `filter` 装饰器继续只放在 `main.py` 的插件类上，功能
 - 所有健康数据入口同时校验使用者 UID、Bot ID 和私聊消息类型。
 - 群聊不会返回健康数据。
 - 向 LLM 提供健康摘要需要用户显式开启授权，默认关闭；主动判断读取最近私聊使用另一项独立且默认关闭的授权。
-- 所有模式都只在 `on_llm_request` 阶段通过 `mark_as_temp()` 内容块注入最小摘要；成功注入后使用兼容 AstrBot `skills_like` reset 的空 ToolSet 隔离本轮其他工具。独立的 `compat/runner_privacy_guard.py` 会以请求标记包装 `ToolLoopAgentRunner._iter_llm_responses`，只在本插件的无工具私密请求中、任何 runner 日志/Trace/上下文追加之前清除 Provider 凭空返回的工具调用；普通请求和其他插件工具不受影响。当前 Provider 失败并切换回退模型时，wrapper 会先从 `run_context` 与请求附加内容中删除 `<private_life_context>`，清除私密请求标记，再让回退模型处理普通上下文。无法安装该兼容保护、不支持临时内容、使用非 `local` Agent 执行器，或当前 Provider 启用服务端原生搜索/代码工具时均 fail closed，不注入数据并保留原工具。
+- 普通聊天的私密摘要只在单次请求的插件内存中暂存。在 `compat/runner_privacy_guard.py` 中，受保护的主模型调用会复制当前用户消息并附加摘要。进入回退分支时丢弃摘要。`scripts/check_astrbot_runtime_smoke.py` 检查主模型与回退模型实际收到的请求，并在支持事件存储的版本检查原始事件载荷。
 - 用户关注文本会被限长、压缩为单行并作为不可信数据隔离。
 - 获得独立私聊授权后，深夜闸门可通过 AstrBot 官方会话管理器、平台消息历史管理器或混合模式读取当前所有者私聊。平台历史记录必须携带可核验的消息类型或完整 UMO，否则丢弃并安全回退。配置范围为 0～50 条，总量仍限制为 4000 字符；可选择排除 assistant/Bot 文本，图片、工具结果和系统消息始终不会传入。刚收到但尚未落入 AstrBot 历史的所有者文本仅在插件内存中短暂补充，不写入插件 SQLite。
 - 配置补充回复草稿模型或人格后，相关最小化健康摘要会额外发送给该草稿使用的 Provider；配置页与 README 会明确披露第三方模型可能处理或保存这些内容。

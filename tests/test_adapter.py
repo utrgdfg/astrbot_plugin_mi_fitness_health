@@ -913,6 +913,29 @@ class AdapterTest(unittest.TestCase):
         with self.assertRaises(MiFitnessAuthenticationError):
             asyncio.run(adapter._login_with_token())
 
+    def test_login_diagnostics_disclose_only_status_and_challenge_kind(self) -> None:
+        for fields, expected in [
+            ({"code": 70016}, "小米状态码 70016"),
+            ({"code": 0, "notificationUrl": "private-url"}, "额外验证"),
+            ({"captchaUrl": "private-url"}, "额外验证"),
+            ({"code": "private-token"}, "未确认"),
+            ({"code": 0}, "缺少有效的会话参数"),
+        ]:
+            with self.subTest(expected=expected):
+                adapter = MiFitnessCloudAdapter("user", "token", "cn")
+                payload = dict(fields, description="private-description")
+                adapter._client = _StreamingClient(
+                    _http_response(
+                        200, content=LOGIN_PREFIX + json.dumps(payload).encode()
+                    )
+                )
+                with self.assertRaisesRegex(
+                    MiFitnessAuthenticationError, expected
+                ) as raised:
+                    asyncio.run(adapter._login_with_token())
+                self.assertNotIn("private-", str(raised.exception))
+                self.assertEqual(adapter._client.calls, 1)
+
     def test_login_rate_limit_sets_cooldown_and_is_not_swallowed(self) -> None:
         adapter = MiFitnessCloudAdapter("user", "token", "cn")
         adapter._client = _StreamingClient(

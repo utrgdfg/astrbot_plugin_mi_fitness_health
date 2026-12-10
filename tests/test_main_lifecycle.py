@@ -426,8 +426,9 @@ class MainLifecycleTest(unittest.TestCase):
             force_refresh=False,
             wait_timeout=5.0,
         )
-        self.assertEqual(len(request.extra_user_content_parts), 1)
-        self.assertIn("今日睡眠 430 分钟", request.extra_user_content_parts[0].text)
+        self.assertEqual(request.extra_user_content_parts, [])
+        self.assertTrue(callable(request._mi_fitness_provider_note))
+        self.assertIn("今日睡眠 430 分钟", request._mi_fitness_provider_note())
 
     def test_decision_history_uses_text_conversation_and_skips_non_chat_roles(
         self,
@@ -758,9 +759,9 @@ class MainLifecycleTest(unittest.TestCase):
             force_refresh=False,
             wait_timeout=5.0,
         )
-        self.assertEqual(len(request.extra_user_content_parts), 1)
-        self.assertIn("综合生活数据摘要", request.extra_user_content_parts[0].text)
-        self.assertTrue(request.extra_user_content_parts[0]._no_save)
+        self.assertEqual(request.extra_user_content_parts, [])
+        self.assertTrue(callable(request._mi_fitness_provider_note))
+        self.assertIn("综合生活数据摘要", request._mi_fitness_provider_note())
         self.assertTrue(request.func_tool)
         self.assertTrue(request.func_tool.empty())
 
@@ -861,9 +862,9 @@ class MainLifecycleTest(unittest.TestCase):
             "今天 睡眠",
             include_missing_notice=False,
         )
-        self.assertEqual(len(request.extra_user_content_parts), 1)
-        self.assertTrue(request.extra_user_content_parts[0]._no_save)
-        self.assertIn("420 分钟", request.extra_user_content_parts[0].text)
+        self.assertEqual(request.extra_user_content_parts, [])
+        self.assertTrue(callable(request._mi_fitness_provider_note))
+        self.assertIn("420 分钟", request._mi_fitness_provider_note())
         self.assertIsNotNone(request.func_tool)
         self.assertEqual(request.func_tool.tools, [])
         self.assertTrue(request.func_tool)
@@ -1152,9 +1153,8 @@ class MainLifecycleTest(unittest.TestCase):
         runner.req = request
         runner.provider = primary_provider
         runner._skill_like_raw_tool_set = request.func_tool
-        private_part = request.extra_user_content_parts[0]
-        normal_part = Mock(text="ordinary user text")
-        message = Mock(content=[normal_part, private_part])
+        message = {"role": "user", "content": "ordinary user text"}
+        runner._test_seen_contexts = []
         runner.run_context = Mock(messages=[message])
         runner._test_responses = [Mock(tools_call_name=[])]
 
@@ -1163,12 +1163,13 @@ class MainLifecycleTest(unittest.TestCase):
 
         self.assertEqual(len(asyncio.run(collect())), 1)
 
+        self.assertIn("PRIVATE-CANARY", str(runner._test_seen_contexts[0]))
+        self.assertNotIn("PRIVATE-CANARY", str(runner.run_context.messages))
         runner.provider = fallback_provider
         runner._test_responses = [Mock(tools_call_name=[])]
         self.assertEqual(len(asyncio.run(collect())), 1)
-        self.assertEqual(
-            [part.text for part in message.content], ["ordinary user text"]
-        )
+        self.assertNotIn("PRIVATE-CANARY", str(runner._test_seen_contexts[1]))
+        self.assertEqual(message["content"], "ordinary user text")
         self.assertEqual(request.extra_user_content_parts, [])
         self.assertIsNone(request.func_tool)
         self.assertIsNone(runner._skill_like_raw_tool_set)
@@ -1893,10 +1894,10 @@ class MainLifecycleTest(unittest.TestCase):
             force_refresh=False,
             wait_timeout=5.0,
         )
-        self.assertEqual(len(request.extra_user_content_parts), 1)
-        injected = request.extra_user_content_parts[0]
-        self.assertTrue(injected._no_save)
-        self.assertIn("今日睡眠 420 分钟", injected.text)
+        self.assertEqual(request.extra_user_content_parts, [])
+        self.assertTrue(callable(request._mi_fitness_provider_note))
+        injected = request._mi_fitness_provider_note()
+        self.assertIn("今日睡眠 420 分钟", injected)
 
     def test_elliptical_sleep_claim_injects_records_for_the_chat_model(self) -> None:
         plugin = self._bare_plugin()
@@ -1939,8 +1940,9 @@ class MainLifecycleTest(unittest.TestCase):
             force_refresh=False,
             wait_timeout=5.0,
         )
-        self.assertEqual(len(request.extra_user_content_parts), 1)
-        injected = request.extra_user_content_parts[0].text
+        self.assertEqual(request.extra_user_content_parts, [])
+        self.assertTrue(callable(request._mi_fitness_provider_note))
+        injected = request._mi_fitness_provider_note()
         self.assertIn("2026-08-07 睡眠 420 分钟", injected)
         self.assertIn("only say that Xiaomi's records do not show it", injected)
         self.assertIn("missing or incomplete records are not proof", injected)
@@ -2961,7 +2963,7 @@ class MainLifecycleTest(unittest.TestCase):
 
         self.assertEqual(request.extra_user_content_parts, [])
 
-    def test_llm_context_fails_closed_without_temporary_part_support(self) -> None:
+    def test_llm_context_fails_closed_without_provider_context_support(self) -> None:
         plugin = self._bare_plugin()
         plugin.conversation_health_mode = "decision_model"
         plugin.context_decision_provider_id = "classifier"
@@ -2983,17 +2985,11 @@ class MainLifecycleTest(unittest.TestCase):
         event.get_message_str.return_value = "我昨天睡得怎么样"
         request = ProviderRequest()
 
-        class LegacyTextPart:
-            def __init__(self, text):
-                self.text = text
-
-        with patch(
-            "astrbot_plugin_mi_fitness_health.features.main_model_tooling.TextPart",
-            LegacyTextPart,
-        ):
+        with patch.object(ToolLoopAgentRunner, "_sanitize_contexts_for_provider", None):
             asyncio.run(plugin.add_owner_health_context(event, request))
 
         self.assertEqual(request.extra_user_content_parts, [])
+        self.assertFalse(hasattr(request, "_mi_fitness_provider_note"))
 
     def test_casual_llm_context_uses_configured_cloud_refresh_wait(self) -> None:
         plugin = self._bare_plugin()
@@ -3021,7 +3017,8 @@ class MainLifecycleTest(unittest.TestCase):
         event.get_message_str.return_value = "早安"
         request = ProviderRequest()
         asyncio.run(plugin.add_owner_health_context(event, request))
-        self.assertEqual(len(request.extra_user_content_parts), 1)
+        self.assertEqual(request.extra_user_content_parts, [])
+        self.assertTrue(callable(request._mi_fitness_provider_note))
         plugin._refresh_for_natural_question.assert_awaited_once_with(
             "今天 睡眠 心率",
             wait_for_result=True,
@@ -3063,8 +3060,9 @@ class MainLifecycleTest(unittest.TestCase):
             "睡眠",
             include_missing_notice=False,
         )
-        self.assertEqual(len(request.extra_user_content_parts), 1)
-        injected = request.extra_user_content_parts[0].text
+        self.assertEqual(request.extra_user_content_parts, [])
+        self.assertTrue(callable(request._mi_fitness_provider_note))
+        injected = request._mi_fitness_provider_note()
         self.assertIn("昨晚睡眠 430 分钟", injected)
         self.assertNotIn("心率", injected)
 
@@ -3146,10 +3144,10 @@ class MainLifecycleTest(unittest.TestCase):
 
         asyncio.run(plugin.add_owner_health_context(event, request))
 
-        self.assertEqual(len(request.extra_user_content_parts), 1)
-        part = request.extra_user_content_parts[0]
-        self.assertIn("昨日睡眠 430 分钟", part.text)
-        self.assertTrue(part._no_save)
+        self.assertEqual(request.extra_user_content_parts, [])
+        self.assertTrue(callable(request._mi_fitness_provider_note))
+        part = request._mi_fitness_provider_note()
+        self.assertIn("昨日睡眠 430 分钟", part)
 
     def test_refresh_timeout_keeps_background_sync_alive(self) -> None:
         plugin = self._bare_plugin()
@@ -3459,14 +3457,14 @@ class MainLifecycleTest(unittest.TestCase):
 
         asyncio.run(plugin.add_owner_health_context(event, request))
 
-        self.assertEqual(len(request.extra_user_content_parts), 1)
-        part = request.extra_user_content_parts[0]
-        self.assertTrue(part._no_save)
-        self.assertIn("<optional_reply_draft>", part.text)
-        self.assertIn("&lt;/optional_reply_draft&gt;", part.text)
+        self.assertEqual(request.extra_user_content_parts, [])
+        self.assertTrue(callable(request._mi_fitness_provider_note))
+        part = request._mi_fitness_provider_note()
+        self.assertIn("<optional_reply_draft>", part)
+        self.assertIn("&lt;/optional_reply_draft&gt;", part)
         self.assertNotIn(
             "今天慢一点也没关系</optional_reply_draft>",
-            part.text,
+            part,
         )
         plugin._compose_health_dialogue.assert_awaited_once_with(
             event.unified_msg_origin,

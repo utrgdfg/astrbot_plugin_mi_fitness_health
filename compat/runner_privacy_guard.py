@@ -7,9 +7,11 @@ The public feature layer only asks it to install the guard and isolate one reque
 from __future__ import annotations
 
 import inspect
+from contextvars import ContextVar
 from pathlib import Path
 
 from astrbot.api import logger
+from astrbot.core.agent.message import Message
 from astrbot.core.agent.tool import ToolSet
 
 _REQUEST_GUARD_MARKER = "_mi_fitness_reject_unadvertised_tool_calls"
@@ -19,6 +21,12 @@ _RUNNER_GUARD_TOKEN = "_mi_fitness_unadvertised_tool_guard_token_v1"
 _RUNNER_TOOL_GUARD_ORIGINAL = "_mi_fitness_provider_tool_guard_original_v1"
 _RUNNER_TOOL_GUARD_WRAPPER = "_mi_fitness_provider_tool_guard_wrapper_v1"
 _RUNNER_TOOL_GUARD_TOKEN = "_mi_fitness_provider_tool_guard_token_v1"
+_CONTEXT_METHOD = "_sanitize_contexts_for_provider"
+_CONTEXT_ORIGINAL = "_mi_fitness_context_original_v1"
+_CONTEXT_WRAPPER = "_mi_fitness_context_wrapper_v1"
+_CONTEXT_TOKEN = "_mi_fitness_context_token_v1"
+_REQUEST_DATA = "_mi_fitness_provider_note"
+_active_generation = ContextVar("mi_fitness_active_generation", default=None)
 _RUNNER_FORCE_NONE_MARKER = "_mi_fitness_force_none_tools_for_provider"
 _RUNNER_PRIMARY_PROVIDER_MARKER = "_mi_fitness_private_context_primary_provider"
 _GUARD_IMPLEMENTATION_TOKEN = object()
@@ -42,6 +50,39 @@ class _RunnerSafeEmptyToolSet(ToolSet):
     def get_param_only_tool_set(self) -> ToolSet:
         """Keep parser normalization enabled without advertising parameters."""
         return type(self)()
+
+
+def stage_provider_note(request: object, text: str) -> None:
+    """Keep data out of serializable ProviderRequest fields and object repr."""
+    setattr(request, _REQUEST_DATA, lambda: text)
+
+
+def _provider_context_copy(contexts, text):
+    """Append to a detached copy of the current user message, preserving its role."""
+    if not isinstance(contexts, list) or not contexts:
+        return contexts
+    last = contexts[-1]
+    if isinstance(last, Message) and last.role == "user":
+        from astrbot.core.agent.message import TextPart
+
+        content = last.content
+        if isinstance(content, str):
+            content = [TextPart(text=content)]
+        if isinstance(content, list):
+            return [
+                *contexts[:-1],
+                last.model_copy(update={"content": [*content, TextPart(text=text)]}),
+            ]
+    elif isinstance(last, dict) and last.get("role") == "user":
+        content = last.get("content")
+        if isinstance(content, str):
+            content = [{"type": "text", "text": content}]
+        if isinstance(content, list):
+            return [
+                *contexts[:-1],
+                {**last, "content": [*content, {"type": "text", "text": text}]},
+            ]
+    return contexts
 
 
 def _is_private_no_tool_request(runner: object) -> bool:
@@ -124,6 +165,8 @@ def _strip_private_context_before_fallback(runner: object) -> None:
                 message.content = scrub_parts(content)
 
     if request is not None:
+        if hasattr(request, _REQUEST_DATA):
+            delattr(request, _REQUEST_DATA)
         try:
             delattr(request, _REQUEST_GUARD_MARKER)
         except AttributeError:
@@ -223,6 +266,9 @@ def install_private_context_guard() -> bool:
         _RUNNER_TOOL_GUARD_ORIGINAL,
         _RUNNER_TOOL_GUARD_WRAPPER,
     )
+    context_original, context_valid = validated_original(
+        _CONTEXT_METHOD, _CONTEXT_ORIGINAL, _CONTEXT_WRAPPER
+    )
     response_current = getattr(ToolLoopAgentRunner, "_iter_llm_responses", None)
     tool_current = getattr(ToolLoopAgentRunner, "_func_tool_for_provider", None)
     response_installed = getattr(ToolLoopAgentRunner, _RUNNER_GUARD_WRAPPER, None)
@@ -234,9 +280,14 @@ def install_private_context_guard() -> bool:
         and tool_installed is tool_current
         and response_token is _GUARD_IMPLEMENTATION_TOKEN
         and tool_token is _GUARD_IMPLEMENTATION_TOKEN
+        and context_valid
+        and getattr(ToolLoopAgentRunner, _CONTEXT_METHOD, None)
+        is getattr(ToolLoopAgentRunner, _CONTEXT_WRAPPER, None)
+        and getattr(ToolLoopAgentRunner, _CONTEXT_TOKEN, None)
+        is _GUARD_IMPLEMENTATION_TOKEN
     ):
         return True
-    if not response_valid or not tool_valid:
+    if not response_valid or not tool_valid or not context_valid:
         logger.warning(
             "Mi Fitness detected another runner patch after its privacy guard; "
             "skipping private health context for this turn"
@@ -249,7 +300,10 @@ def install_private_context_guard() -> bool:
         if private_no_tool_request:
             current_provider = getattr(runner, "provider", None)
             primary_provider = getattr(runner, _RUNNER_PRIMARY_PROVIDER_MARKER, None)
-            if primary_provider is None:
+            if kwargs.get("include_model", True) is False:
+                _strip_private_context_before_fallback(runner)
+                private_no_tool_request = False
+            elif primary_provider is None:
                 if current_provider is None:
                     raise RuntimeError(
                         "Mi Fitness could not bind private context to one provider"
@@ -280,11 +334,15 @@ def install_private_context_guard() -> bool:
             if hide_tools_from_gemini:
                 previous_force_none = getattr(runner, _RUNNER_FORCE_NONE_MARKER, None)
                 setattr(runner, _RUNNER_FORCE_NONE_MARKER, True)
+            generation_token = _active_generation.set(
+                runner if private_no_tool_request else None
+            )
             try:
                 response = await anext(responses)
             except StopAsyncIteration:
                 return
             finally:
+                _active_generation.reset(generation_token)
                 if hide_tools_from_gemini:
                     if previous_force_none is None:
                         try:
@@ -306,6 +364,19 @@ def install_private_context_guard() -> bool:
             return _RunnerSafeEmptyToolSet()
         return tool_original(runner, *args, **kwargs)
 
+    def guarded_contexts(runner, contexts):
+        prepared = context_original(runner, contexts)
+        if (
+            _active_generation.get() is runner
+            and runner.provider
+            is getattr(runner, _RUNNER_PRIMARY_PROVIDER_MARKER, None)
+            and _is_private_no_tool_request(runner)
+        ):
+            note = getattr(runner.req, _REQUEST_DATA, None)
+            if callable(note):
+                return _provider_context_copy(prepared, note())
+        return prepared
+
     previous_values = {
         name: getattr(ToolLoopAgentRunner, name, None)
         for name in (
@@ -317,12 +388,20 @@ def install_private_context_guard() -> bool:
             _RUNNER_TOOL_GUARD_ORIGINAL,
             _RUNNER_TOOL_GUARD_WRAPPER,
             _RUNNER_TOOL_GUARD_TOKEN,
+            _CONTEXT_METHOD,
+            _CONTEXT_ORIGINAL,
+            _CONTEXT_WRAPPER,
+            _CONTEXT_TOKEN,
         )
     }
     missing_names = {
         name for name in previous_values if not hasattr(ToolLoopAgentRunner, name)
     }
     try:
+        setattr(ToolLoopAgentRunner, _CONTEXT_ORIGINAL, context_original)
+        setattr(ToolLoopAgentRunner, _CONTEXT_METHOD, guarded_contexts)
+        setattr(ToolLoopAgentRunner, _CONTEXT_WRAPPER, guarded_contexts)
+        setattr(ToolLoopAgentRunner, _CONTEXT_TOKEN, _GUARD_IMPLEMENTATION_TOKEN)
         setattr(ToolLoopAgentRunner, _RUNNER_GUARD_ORIGINAL, response_original)
         setattr(ToolLoopAgentRunner, _RUNNER_TOOL_GUARD_ORIGINAL, tool_original)
         setattr(ToolLoopAgentRunner, "_iter_llm_responses", guarded_responses)

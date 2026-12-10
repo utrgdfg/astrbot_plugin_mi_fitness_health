@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import tempfile
@@ -54,6 +55,63 @@ def _check_grouped_config_migration() -> None:
                 raise AssertionError(f"grouped config value was not retained: {key}")
 
 
+async def _check_private_delivery(plugin, *, streaming: bool) -> None:
+    from astrbot.core.agent.message import Message
+    from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+    from astrbot.core.provider.entities import LLMResponse, ProviderRequest
+
+    marker = "OFFLINE-MI-FITNESS-DELIVERY-CANARY"
+    req = ProviderRequest(prompt="hello")
+    if not plugin.MiFitnessHealthPlugin._append_temporary_context(req, marker):
+        raise AssertionError("private delivery unavailable")
+    plugin.MiFitnessHealthPlugin._disable_request_tools(req)
+    messages = [Message.model_validate(await req.assemble_context())]
+    seen = []
+
+    async def capture(**payload):
+        seen.append(marker in repr(payload))
+        return LLMResponse(role="assistant", completion_text="hello")
+
+    async def stream(**payload):
+        yield await capture(**payload)
+
+    def provider():
+        return SimpleNamespace(
+            provider_config={}, text_chat=capture, text_chat_stream=stream
+        )
+
+    runner = object.__new__(ToolLoopAgentRunner)
+    runner.req = req
+    runner.run_context = SimpleNamespace(messages=messages)
+    runner.provider = provider()
+    runner.streaming = streaming
+    runner._abort_signal = asyncio.Event()
+    runner.request_max_retries = 0
+    runner._pending_assistant_event = None
+    runner._events = SimpleNamespace(active=False)
+    runner._message_parts = []
+    runner._message_indices = {}
+    runner._steering_signal = asyncio.Event()
+    runner._conversation_event_sink = None
+    for primary in (True, False):
+        if not primary:
+            runner.provider = provider()
+        async for _ in runner._iter_llm_responses(include_model=primary):
+            pass
+        if marker in repr(messages) or marker in repr(req):
+            raise AssertionError("shared history or request contains private data")
+        if hasattr(ToolLoopAgentRunner, "_recorded_responses"):
+            from astrbot.core.agent.message import dump_messages
+            from astrbot.core.db.conversation import reconcile_history
+
+            raw = dump_messages(messages, include_temporary=True)
+            _, events = reconcile_history([], raw)
+            if not events or marker in repr(events):
+                raise AssertionError("raw conversation event isolation failed")
+    if seen != [True, False]:
+        raise AssertionError(f"unexpected primary/fallback delivery: {seen}")
+
+
 def main() -> int:
     """Import the plugin, install the guard, and verify one fallback scrub."""
     plugin = importlib.import_module("astrbot_plugin_mi_fitness_health.main")
@@ -98,6 +156,8 @@ def main() -> int:
         raise AssertionError("fallback scrub retained the isolated tool set")
 
     _check_grouped_config_migration()
+    for streaming in (False, True):
+        asyncio.run(_check_private_delivery(plugin, streaming=streaming))
 
     print("AstrBot runtime smoke OK")
     return 0

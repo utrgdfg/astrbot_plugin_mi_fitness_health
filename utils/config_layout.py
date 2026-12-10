@@ -108,8 +108,17 @@ def migrate_grouped_config(config: MutableMapping[str, Any]) -> GroupedConfigVie
         for group_name, keys in CONFIG_GROUPS.items():
             existing_group = config.get(group_name)
             group = dict(existing_group) if isinstance(existing_group, Mapping) else {}
+            # AstrBot inserts two empty credential fields for flat-config upgrades.
+            # Once either grouped value is set, keep the pair together; mixing
+            # credentials from two accounts can silently select the wrong account.
+            credential_keys = ("user_id", "pass_token")
+            use_group_credentials = group_name == "account" and any(
+                str(group.get(field) or "").strip() for field in credential_keys
+            )
             for key in keys:
-                if key in config:
+                if use_group_credentials and key in credential_keys:
+                    group.setdefault(key, "")
+                elif key in config:
                     group[key] = config[key]
             config[group_name] = group
         config[CONFIG_LAYOUT_VERSION_KEY] = CURRENT_CONFIG_LAYOUT_VERSION
