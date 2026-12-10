@@ -154,8 +154,16 @@ def check_contract(astrbot_root: Path) -> None:
         raise AssertionError(
             "fallback provider is not selected before guarded generation"
         )
-    if "_skill_like_raw_tool_set" not in runner_text:
-        raise AssertionError("skills-like raw ToolSet marker is no longer available")
+    _method_node(runner_class, "_sanitize_contexts_for_provider", ast.FunctionDef)
+    payload_builder = generation
+    if _self_method_call_lines(generation, "_recorded_responses"):
+        payload_builder = _method_node(
+            runner_class, "_recorded_responses", ast.AsyncFunctionDef
+        )
+    if not _self_method_call_lines(payload_builder, "_sanitize_contexts_for_provider"):
+        raise AssertionError(
+            "model invocation no longer prepares provider-only contexts"
+        )
 
     tool_module = ast.parse(
         tool_path.read_text(encoding="utf-8"), filename=str(tool_path)

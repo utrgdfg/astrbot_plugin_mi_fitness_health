@@ -175,6 +175,9 @@ def install_logger_stub() -> None:
         pass
 
     class ToolLoopAgentRunner:
+        def _sanitize_contexts_for_provider(self, contexts):
+            return contexts
+
         def _func_tool_for_provider(self):
             if not self.req.func_tool:
                 return None
@@ -186,12 +189,19 @@ def install_logger_stub() -> None:
         async def _iter_llm_responses(self, *args, **kwargs):
             del args, kwargs
             for response in getattr(self, "_test_responses", []):
+                if hasattr(self, "_test_seen_contexts"):
+                    self._test_seen_contexts.append(
+                        self._sanitize_contexts_for_provider(self.run_context.messages)
+                    )
                 observed = getattr(self, "_test_seen_func_tools", None)
                 if observed is not None:
                     observed.append(self._func_tool_for_provider())
                 yield response
 
     ToolLoopAgentRunner._iter_llm_responses.__module__ = (
+        "astrbot.core.agent.runners.tool_loop_agent_runner"
+    )
+    ToolLoopAgentRunner._sanitize_contexts_for_provider.__module__ = (
         "astrbot.core.agent.runners.tool_loop_agent_runner"
     )
     ToolLoopAgentRunner._func_tool_for_provider.__module__ = (

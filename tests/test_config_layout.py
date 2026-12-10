@@ -119,6 +119,28 @@ class ConfigLayoutTest(unittest.TestCase):
         self.assertEqual(config["user_id"], "synthetic-grouped-user")
         self.assertEqual(config.save_calls, 1)
 
+    def test_first_migration_preserves_new_credential_pair(self) -> None:
+        for marker in ({}, {CONFIG_LAYOUT_VERSION_KEY: 0}):
+            for account in (
+                {"user_id": "synthetic-new-user", "pass_token": "synthetic-new-token"},
+                {"user_id": "synthetic-new-user"},
+                {"pass_token": "synthetic-new-token"},
+            ):
+                with self.subTest(marker=marker, fields=list(account)):
+                    config = _SavingConfig(
+                        dict(
+                            marker,
+                            account=account,
+                            user_id="synthetic-old-user",
+                            pass_token="synthetic-old-token",
+                        )
+                    )
+                    for _ in range(2):
+                        view = migrate_grouped_config(config)
+                        for key in ("user_id", "pass_token"):
+                            self.assertEqual(view.get(key), account.get(key, ""))
+                            self.assertEqual(config[key], account.get(key, ""))
+
     def test_failed_save_keeps_runtime_values_and_never_logs_credentials(self) -> None:
         secret = "synthetic-private-pass-token"
         config = _SavingConfig(

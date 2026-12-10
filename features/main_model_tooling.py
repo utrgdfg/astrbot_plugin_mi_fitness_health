@@ -6,9 +6,12 @@ import html
 
 from astrbot.api import logger
 from astrbot.api.provider import ProviderRequest
-from astrbot.core.agent.message import TextPart
 
-from ..compat import install_private_context_guard, isolate_private_context_request
+from ..compat import (
+    install_private_context_guard,
+    isolate_private_context_request,
+    stage_provider_note,
+)
 
 _HEALTH_CAPABILITY_INSTRUCTION = (
     "当前会话已为配置的使用者启用小米运动健康集成。需要生活数据时，插件会自动以临时 "
@@ -93,14 +96,7 @@ class MainModelToolingMixin:
                 "为避免生活数据进入工具日志，本次未注入数据"
             )
             return False
-        part = TextPart(text=text)
-        if not hasattr(part, "mark_as_temp"):
-            logger.warning(
-                "[小米运动健康] 当前 AstrBot 不支持临时上下文，"
-                "为避免生活数据进入会话历史，本次未注入数据"
-            )
-            return False
-        req.extra_user_content_parts.append(part.mark_as_temp())
+        stage_provider_note(req, text)
         return True
 
     @staticmethod

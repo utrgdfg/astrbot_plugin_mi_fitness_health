@@ -368,6 +368,30 @@ class MiFitnessCloudAdapter(DataAdapter):
             raise MiFitnessAuthenticationError(
                 "小米登录响应格式无效；请重新获取 Cookie。"
             )
+        # Never include arbitrary upstream descriptions, redirect URLs or field
+        # values in logs. Only a bounded numeric protocol status is diagnostic.
+        status = payload.get("code")
+        code = (
+            str(status)
+            if type(status) in (int, str)
+            and len(str(status)) <= 6
+            and str(status).isascii()
+            and str(status).isdigit()
+            else None
+        )
+        suffix = f"（小米状态码 {code}）" if code is not None else ""
+        if any(
+            isinstance(payload.get(k), str) and payload[k].strip()
+            for k in ("notificationUrl", "captchaUrl")
+        ):
+            raise MiFitnessAuthenticationError(
+                f"小米要求额外验证{suffix}。请在小米账号页面完成验证后更新插件凭证。"
+            )
+        if status is not None and code != "0":
+            raise MiFitnessAuthenticationError(
+                f"小米账号接口未确认本次健康云授权{suffix}。"
+                "请核对当前配置使用的是同一登录会话的两项凭证。"
+            )
         raw_ssecurity = payload.get("ssecurity")
         raw_location = payload.get("location")
         if (
@@ -377,7 +401,7 @@ class MiFitnessCloudAdapter(DataAdapter):
             or not 1 <= len(raw_location) <= MAX_LOGIN_FIELD_LENGTH
         ):
             raise MiFitnessAuthenticationError(
-                "凭证已失效、需要验证或账号受到风控；请在浏览器重新登录后更新 Cookie。"
+                f"小米登录响应缺少有效的会话参数{suffix}，无法建立健康云连接。"
             )
         try:
             candidate_ssecurity = base64.b64decode(raw_ssecurity, validate=True)
